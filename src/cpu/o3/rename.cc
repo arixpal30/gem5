@@ -47,6 +47,8 @@
 #include "cpu/o3/dyn_inst.hh"
 #include "cpu/o3/limits.hh"
 #include "cpu/reg_class.hh"
+#include "cpu/valuepred/valuepred_metadata.hh"
+#include "cpu/valuepred/valuepred_unit.hh"
 #include "debug/Activity.hh"
 #include "debug/Rename.hh"
 #include "params/BaseO3CPU.hh"
@@ -81,6 +83,7 @@ std::string Rename::RenameStats::statusDefinitions[ThreadStatusMax] = {
 
 Rename::Rename(CPU *_cpu, const BaseO3CPUParams &params)
     : cpu(_cpu),
+      valuePred(params.valuePred),
       iewToRenameDelay(params.iewToRenameDelay),
       decodeToRenameDelay(params.decodeToRenameDelay),
       commitToRenameDelay(params.commitToRenameDelay),
@@ -242,6 +245,11 @@ void
 Rename::startupStage()
 {
     resetStage();
+
+    // CPUs created switched out bind the value predictor in takeOverFrom().
+    if (valuePred && !cpu->switchedOut()) {
+        valuePred->bindCPU(cpu, numThreads);
+    }
 }
 
 void
@@ -355,6 +363,12 @@ void
 Rename::takeOverFrom()
 {
     resetStage();
+
+    // The previous user of a shared value predictor has drained and
+    // switched out, so this CPU can take it over.
+    if (valuePred) {
+        valuePred->bindCPU(cpu, numThreads);
+    }
 }
 
 void
@@ -365,6 +379,10 @@ Rename::drainSanityCheck() const
         assert(insts[tid].empty());
         assert(skidBuffer[tid].empty());
         assert(instsInProgress[tid] == 0);
+    }
+
+    if (valuePred) {
+        valuePred->drainSanityCheck();
     }
 }
 
@@ -432,6 +450,13 @@ Rename::squash(const InstSeqNum &squash_seq_num, ThreadID tid)
 
     // Clear the skid buffer in case it has any data in it.
     skidBuffer[tid].clear();
+
+    // Every squash initiated by commit reaches rename, so this is the
+    // single point where the value predictor drops the in-flight state of
+    // instructions younger than squash_seq_num.
+    if (valuePred) {
+        valuePred->squash(squash_seq_num, tid);
+    }
 
     doSquash(squash_seq_num, tid);
 }
@@ -1173,6 +1198,49 @@ Rename::renameDestRegs(const DynInstPtr &inst, ThreadID tid)
                             rename_result.second);
 
         ++stats.renamedOperands;
+    }
+    if (valuePred) {
+        predictValue(inst, tid);
+    }
+}
+
+void
+Rename::predictValue(const DynInstPtr &inst, ThreadID tid)
+{
+    // Only predict instructions whose single destination register holds a
+    // RegVal and is renamed to a fresh physical register: writing the
+    // predicted value must not clobber any other live value.
+    if (!inst->canLVP() || inst->numDestRegs() != 1) {
+        return;
+    }
+
+    PhysRegIdPtr dest_reg = inst->renamedDestIdx(0);
+    if (!(dest_reg->is(IntRegClass) || dest_reg->is(FloatRegClass)) ||
+        dest_reg->isFixedMapping() || dest_reg->isPinned()) {
+        return;
+    }
+
+    inst->vpSupported = true;
+
+    auto pred_metadata = valuepred::VPDataStructFactory::buildPredMetaData(
+        valuePred->getValuePredictorType());
+    pred_metadata->pc = inst->pcState().instAddr();
+    pred_metadata->seqNum = inst->seqNum;
+    pred_metadata->tid = tid;
+
+    inst->vpResult = valuePred->valuePredict(pred_metadata.get());
+
+    if (inst->vpResult.speculative) {
+        // Write the predicted value before marking the register ready, so
+        // that consumers renamed from now on read it as a ready operand.
+        cpu->setReg(dest_reg, inst->vpResult.value, tid);
+        scoreboard->setReg(dest_reg);
+
+        DPRINTF(Rename,
+                "[tid:%i] [sn:%llu] PC %s predicted value %#x for phys reg "
+                "%i (%s).\n",
+                tid, inst->seqNum, inst->pcState(), inst->vpResult.value,
+                dest_reg->index(), dest_reg->className());
     }
 }
 

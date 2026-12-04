@@ -254,6 +254,21 @@ class IEW
      */
     void squashDueToMemOrder(const DynInstPtr &inst, ThreadID tid);
 
+    /**
+     * Records the value a load actually produced and, if a value
+     * prediction was used and was wrong, squashes the instructions
+     * younger than the load. Must only be called once the load has
+     * executed without a fault.
+     */
+    void checkValuePrediction(const DynInstPtr &inst);
+
+    /**
+     * Sends commit proper information for a squash due to a load value
+     * misprediction. The load itself is not squashed: it already holds
+     * its correct value.
+     */
+    void squashDueToValuePrediction(const DynInstPtr &inst, ThreadID tid);
+
     /** Sets Dispatch to blocked, and signals back to other stages to block. */
     void block(ThreadID tid);
 

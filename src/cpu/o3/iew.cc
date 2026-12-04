@@ -502,6 +502,7 @@ IEW::squashDueToBranch(const DynInstPtr& inst, ThreadID tid)
 
         toCommit->mispredictInst[tid] = inst;
         toCommit->includeSquashInst[tid] = false;
+        toCommit->valuePredictionError[tid] = false;
 
         wroteToTimeBuffer = true;
     }
@@ -529,6 +530,70 @@ IEW::squashDueToMemOrder(const DynInstPtr& inst, ThreadID tid)
 
         // Must include the memory violator in the squash.
         toCommit->includeSquashInst[tid] = true;
+        toCommit->valuePredictionError[tid] = false;
+
+        wroteToTimeBuffer = true;
+    }
+}
+
+void
+IEW::checkValuePrediction(const DynInstPtr &inst)
+{
+    assert(inst->vpSupported && inst->numDestRegs() == 1);
+
+    ThreadID tid = inst->threadNumber;
+
+    // The load has written its result to the physical register by now, so
+    // record it for training at commit, whether or not a prediction was
+    // used.
+    inst->actualValue = cpu->getReg(inst->renamedDestIdx(0), tid);
+    inst->vpVerified = true;
+
+    if (!inst->vpResult.speculative) {
+        return;
+    }
+
+    if (inst->actualValue == inst->vpResult.value) {
+        DPRINTF(IEW, "[tid:%i] [sn:%llu] Value prediction correct: %#x\n", tid,
+                inst->seqNum, inst->actualValue);
+        return;
+    }
+
+    DPRINTF(IEW,
+            "[tid:%i] [sn:%llu] Value misprediction: predicted %#x, "
+            "actual %#x\n",
+            tid, inst->seqNum, inst->vpResult.value, inst->actualValue);
+    inst->vpMisprediction = true;
+    squashDueToValuePrediction(inst, tid);
+}
+
+void
+IEW::squashDueToValuePrediction(const DynInstPtr &inst, ThreadID tid)
+{
+    DPRINTF(IEW,
+            "[tid:%i] [sn:%llu] Value misprediction, squashing younger "
+            "insts, PC: %s\n",
+            tid, inst->seqNum, inst->pcState());
+
+    // This is called from writebackInsts(), after executeInsts() and the
+    // LSQ writeback events have had their chance to request a squash in
+    // this time buffer slot, so only an older squash takes precedence. In
+    // particular, a memory order violation on this same load (which squashes
+    // the load itself) wins because of the strict comparison.
+    if (!toCommit->squash[tid] ||
+        inst->seqNum < toCommit->squashedSeqNum[tid]) {
+        toCommit->squash[tid] = true;
+        toCommit->squashedSeqNum[tid] = inst->seqNum;
+        toCommit->branchTaken[tid] = false;
+
+        // Restart fetch after the load, which commits with its real value.
+        set(toCommit->pc[tid], inst->pcState());
+        inst->staticInst->advancePC(*toCommit->pc[tid]);
+
+        // Not a control misprediction: do not train the branch predictor.
+        toCommit->mispredictInst[tid] = nullptr;
+        toCommit->includeSquashInst[tid] = false;
+        toCommit->valuePredictionError[tid] = true;
 
         wroteToTimeBuffer = true;
     }
@@ -1452,6 +1517,13 @@ IEW::writebackInsts()
         // when it's ready to execute the strictly ordered load.
         if (!inst->isSquashed() && inst->isExecuted() &&
                 inst->getFault() == NoFault) {
+            // Every executed, non-faulting load passes through here before
+            // it can commit, so this is where value predictions are
+            // verified.
+            if (inst->vpSupported) {
+                checkValuePrediction(inst);
+            }
+
             int dependents = instQueue.wakeDependents(inst);
 
             for (int i = 0; i < inst->numDestRegs(); i++) {

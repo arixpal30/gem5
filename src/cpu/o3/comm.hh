@@ -100,6 +100,8 @@ struct IEWStruct
     bool branchMispredict[MaxThreads];
     bool branchTaken[MaxThreads];
     bool includeSquashInst[MaxThreads];
+    /** The squash was caused by a load value misprediction. */
+    bool valuePredictionError[MaxThreads];
 };
 
 struct IssueStruct

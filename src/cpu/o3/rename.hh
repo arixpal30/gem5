@@ -60,6 +60,11 @@ namespace gem5
 
 struct BaseO3CPUParams;
 
+namespace valuepred
+{
+class VPUnit;
+} // namespace valuepred
+
 namespace o3
 {
 
@@ -255,6 +260,13 @@ class Rename
     /** Renames the destination registers of an instruction. */
     void renameDestRegs(const DynInstPtr &inst, ThreadID tid);
 
+    /**
+     * Look up a load value prediction for a renamed instruction and,
+     * if one is used, write it to the destination register and mark
+     * the register ready so that consumers can issue early.
+     */
+    void predictValue(const DynInstPtr &inst, ThreadID tid);
+
     /** Should we SerializeBefore the current instruction */
     void handleMiscRegWaW(DynInstPtr &inst, ThreadID tid);
 
@@ -371,6 +383,9 @@ class Rename
 
     /** Pointer to the scoreboard. */
     Scoreboard *scoreboard;
+
+    /** Load value predictor (nullptr when disabled). */
+    valuepred::VPUnit *valuePred;
 
     /** Count of instructions in progress that have been sent off to the IQ
      * and ROB, but are not yet included in their occupancy counts.

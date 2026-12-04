@@ -48,6 +48,7 @@ from m5.objects.IndexingPolicies import *
 from m5.objects.IQUnit import *
 from m5.objects.ReplacementPolicies import *
 from m5.objects.SMT import *
+from m5.objects.ValuePredictor import *
 from m5.params import *
 from m5.proxy import *
 from m5.SimObject import *
@@ -208,6 +209,11 @@ class BaseO3CPU(BaseCPU):
         ),
         "Branch Predictor",
     )
+
+    valuePred = Param.ValuePredictor(
+        NULL, "Load value predictor (disabled when NULL)"
+    )
+
     needsTSO = Param.Bool(False, "Enable TSO Memory model")
 
     recvRespThrottling = Param.Bool(

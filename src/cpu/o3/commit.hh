@@ -61,6 +61,11 @@ namespace gem5
 
 struct BaseO3CPUParams;
 
+namespace valuepred
+{
+class VPUnit;
+} // namespace valuepred
+
 namespace o3
 {
 
@@ -346,6 +351,9 @@ class Commit
     /** Pointer to O3CPU. */
     CPU *cpu;
 
+    /** Load value predictor (nullptr when disabled). */
+    valuepred::VPUnit *valuePred;
+
     /** Vector of all of the threads. */
     std::vector<ThreadState *> thread;
 
@@ -483,6 +491,10 @@ class Commit
          * squash.
          */
         statistics::Scalar branchMispredicts;
+        /** Stat for the number of squashes caused by load value
+         * mispredictions.
+         */
+        statistics::Scalar squashDueToValuePrediction;
         /** Distribution of the number of committed instructions each cycle. */
         statistics::Distribution numCommittedDist;
 

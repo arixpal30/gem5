@@ -58,6 +58,7 @@
 #include "cpu/op_class.hh"
 #include "cpu/reg_class.hh"
 #include "cpu/static_inst.hh"
+#include "cpu/valuepred/valuepred_metadata.hh"
 #include "debug/HtmCpu.hh"
 
 namespace gem5
@@ -1060,6 +1061,34 @@ class DynInst : public ExecContext, public RefCounted
 
     void setRegOperand(const StaticInst *si, int idx,
                        const void *val) override;
+
+    /** @{ */
+    /** Load value prediction state. */
+    /** The prediction looked up at rename. */
+    valuepred::VPResult vpResult = {false, 0xdeadbeefULL};
+    /** The value the load actually produced (0xdeadbeef until known). */
+    RegVal actualValue = 0xdeadbeefULL;
+    /** The prediction was used and did not match the actual value. */
+    bool vpMisprediction = false;
+    /** The value predictor was consulted for this instruction. */
+    bool vpSupported = false;
+    /** The actual value has been checked against the prediction. */
+    bool vpVerified = false;
+    /** @} */
+
+    /**
+     * Whether the instruction type is a candidate for load value
+     * prediction. Rename additionally requires a single integer or
+     * floating-point destination register. Load-reserved instructions are
+     * not excluded because no static flag identifies them; any prediction
+     * is still verified before the load commits.
+     */
+    bool
+    canLVP() const
+    {
+        return isLoad() && !isVector() && !isAtomic() && !isNonSpeculative() &&
+               !isDataPrefetch() && !isInstPrefetch() && !isControl();
+    }
 };
 
 } // namespace o3

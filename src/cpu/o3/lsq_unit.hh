@@ -519,6 +519,13 @@ class LSQUnit
     /** Flag for memory model. */
     bool needsTSO;
 
+    /**
+     * Whether a snoop invalidation hitting an executed load must also
+     * squash all younger loads. Required for TSO and when a load value
+     * predictor is attached (see checkSnoop()).
+     */
+    bool snoopSquashYoungerLoads;
+
   protected:
     // Will also need how many read/write ports the Dcache has.  Or keep track
     // of that in stage that is one level up, and only call executeLoad/Store

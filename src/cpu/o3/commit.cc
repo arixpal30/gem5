@@ -56,6 +56,8 @@
 #include "cpu/o3/limits.hh"
 #include "cpu/o3/thread_state.hh"
 #include "cpu/timebuf.hh"
+#include "cpu/valuepred/valuepred_metadata.hh"
+#include "cpu/valuepred/valuepred_unit.hh"
 #include "debug/Activity.hh"
 #include "debug/Commit.hh"
 #include "debug/CommitRate.hh"
@@ -104,6 +106,7 @@ Commit::processTrapEvent(ThreadID tid)
 Commit::Commit(CPU *_cpu, const BaseO3CPUParams &params)
     : commitPolicy(params.smtCommitPolicy),
       cpu(_cpu),
+      valuePred(params.valuePred),
       iewToCommitDelay(params.iewToCommitDelay),
       commitToIEWDelay(params.commitToIEWDelay),
       renameToROBDelay(params.renameToROBDelay),
@@ -176,6 +179,8 @@ Commit::CommitStats::CommitStats(CPU *cpu, Commit *commit)
                "communicate backwards"),
       ADD_STAT(branchMispredicts, statistics::units::Count::get(),
                "The number of times a branch was mispredicted"),
+      ADD_STAT(squashDueToValuePrediction, statistics::units::Count::get(),
+               "The number of squashes caused by load value mispredictions"),
       ADD_STAT(numCommittedDist, statistics::units::Count::get(),
                "Number of insts commited each cycle"),
       ADD_STAT(amos, statistics::units::Count::get(),
@@ -794,6 +799,12 @@ Commit::commit()
                     tid,
                     fromIEW->mispredictInst[tid]->pcState().instAddr(),
                     fromIEW->squashedSeqNum[tid]);
+            } else if (fromIEW->valuePredictionError[tid]) {
+                DPRINTF(Commit,
+                        "[tid:%i] Squashing due to value misprediction "
+                        "[sn:%llu]\n",
+                        tid, fromIEW->squashedSeqNum[tid]);
+                ++stats.squashDueToValuePrediction;
             } else {
                 DPRINTF(Commit,
                     "[tid:%i] Squashing due to order violation [sn:%llu]\n",
@@ -1272,6 +1283,35 @@ Commit::commitHead(const DynInstPtr &head_inst, unsigned inst_num)
     // the HTM UID is purely for correctness and debugging purposes
     if (head_inst->isHtmStart())
         iewStage->setLastRetiredHtmUid(tid, head_inst->getHtmTransactionUid());
+
+    // Train the value predictor with the committed result. Faulting
+    // instructions returned earlier, so the result is architectural.
+    if (valuePred && head_inst->vpSupported) {
+        // A prediction that was used must have been checked in IEW;
+        // otherwise consumers could commit results computed from an
+        // unverified value.
+        gem5_assert(!head_inst->vpResult.speculative || head_inst->vpVerified,
+                    "[sn:%llu] Committing an unverified value prediction",
+                    head_inst->seqNum);
+
+        auto update_metadata =
+            valuepred::VPDataStructFactory::buildUpdateMetaData(
+                valuePred->getValuePredictorType());
+        update_metadata->pc = head_inst->pcState().instAddr();
+        update_metadata->seqNum = head_inst->seqNum;
+        update_metadata->tid = tid;
+        update_metadata->actualValue = head_inst->actualValue;
+        update_metadata->isMisprediction = head_inst->vpMisprediction;
+        valuePred->updateValuePredictor(update_metadata.get());
+
+        valuePred->stats.VPsupported++;
+        if (head_inst->vpResult.speculative) {
+            valuePred->stats.VPpredicted++;
+            if (!head_inst->vpMisprediction) {
+                valuePred->stats.VPcorrected++;
+            }
+        }
+    }
 
     // Finally clear the head ROB entry.
     rob->retireHead(tid);

@@ -239,6 +239,7 @@ LSQUnit::init(CPU *cpu_ptr, IEW *iew_ptr, const BaseO3CPUParams &params,
     depCheckShift = params.LSQDepCheckShift;
     checkLoads = params.LSQCheckLoads;
     needsTSO = params.needsTSO;
+    snoopSquashYoungerLoads = needsTSO || params.valuePred != nullptr;
 
     resetState();
 }
@@ -510,10 +511,14 @@ LSQUnit::checkSnoop(PacketPtr pkt)
 
         if (force_squash ||
             request->isCacheBlockHit(invalidate_addr, cacheBlockMask)) {
-            if (needsTSO) {
+            if (snoopSquashYoungerLoads) {
                 // If we have a TSO system, as all loads must be ordered with
                 // all other loads, this load as well as *all* subsequent loads
                 // need to be squashed to prevent possible load reordering.
+                // The same is needed with load value prediction: a load whose
+                // address depends on a value-predicted load may have read
+                // memory before that load did, which a correct prediction
+                // would otherwise never expose.
                 force_squash = true;
             }
             if (ld_inst->possibleLoadViolation() || force_squash) {
